@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -151,8 +152,8 @@ func TestRunCancelsRemoteUpdateBeforeReturningAfterGatewayDisconnect(t *testing.
 	release()
 	select {
 	case err := <-runErr:
-		if err != nil {
-			t.Fatalf("Run: %v", err)
+		if !errors.Is(err, ErrGatewayClosed) {
+			t.Fatalf("Run = %v, want ErrGatewayClosed", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Run did not return after remote update stopped")

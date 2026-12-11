@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -213,8 +214,8 @@ func TestRunCancelsAutoPullBeforeReturningAfterGatewayDisconnect(t *testing.T) {
 	disconnectGateway()
 	select {
 	case err := <-runErr:
-		if err != nil {
-			t.Fatalf("Run: %v", err)
+		if !errors.Is(err, ErrGatewayClosed) {
+			t.Fatalf("Run = %v, want ErrGatewayClosed", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Run did not return after gateway disconnect")

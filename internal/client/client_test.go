@@ -826,6 +826,52 @@ func TestRuntimeMonitorDetectsOutOfBandTextModelChange(t *testing.T) {
 	}
 }
 
+// A text runtime that was still loading at the handshake leaves the session with an empty, non-nil TextModels. The monitor must keep watching it: stay quiet while it is down, and request a re-registration once it serves models.
+func TestRuntimeMonitorReRegistersWhenTextRuntimeComesUpAfterHandshake(t *testing.T) {
+	var up atomic.Bool
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			http.Error(w, "loading", http.StatusServiceUnavailable)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		case "/api/tags":
+			_, _ = io.WriteString(w, `{"models":[{"name":"late-model"}]}`)
+		case "/api/version":
+			_, _ = io.WriteString(w, `{"version":"0.13.3"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ollama.Close()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan struct{}, 1)
+	c, err := New(Config{GatewayURL: "https://localhost", NodeID: 1, Identity: identity.Decoded{Public: pub, Private: priv}, HTTPClient: ollama.Client(), OllamaURL: ollama.URL, TextModels: []string{}, MetadataChanged: changes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.monitorRuntimeState(context.Background())
+	c.monitorRuntimeState(context.Background())
+	select {
+	case <-changes:
+		t.Fatal("an unreachable text runtime requested a metadata refresh")
+	default:
+	}
+	up.Store(true)
+	c.monitorRuntimeState(context.Background())
+	c.monitorRuntimeState(context.Background())
+	select {
+	case <-changes:
+	case <-time.After(time.Second):
+		t.Fatal("a text runtime that came up after the handshake did not request a metadata refresh")
+	}
+}
+
 func TestRuntimeMonitorKeepsSpeechAndTranscriptionNodeStable(t *testing.T) {
 	speech := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"ready","version":"speech-1.0.0","vram_bytes":0,"capabilities":[{"id":"audio.tts","status":"ready","models":["kokoro"],"paths":["/v1/audio/speech"],"limits":{"max_input_characters":4096,"formats":["mp3","wav"]}}]}`)

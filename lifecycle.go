@@ -134,7 +134,8 @@ func runGatewayLifecycle(
 			sessionMeta.ResourcePolicy = resourcePolicy
 			models, modelErr := discoverTextModels(ctx, cfg.TextRuntime())
 			if modelErr != nil {
-				textModels = nil
+				// Empty but non-nil keeps the runtime monitor watching the text runtime. A runtime that is still loading at the handshake (seppia takes ~20s to load a model) otherwise left the session registered with zero models until the agent was restarted by hand; with the baseline at "unavailable" the monitor re-registers as soon as the runtime answers.
+				textModels = []string{}
 				log.Printf("warning: could not discover text runtime models: %v", modelErr)
 			} else {
 				textModels = append([]string{}, models...)

@@ -40,7 +40,7 @@ type Config struct {
 	Identity identity.Decoded
 	// Meta is the snapshot the agent reports on every connect — hardware, location, currently-installed models, agent version.
 	Meta protocol.NodeMeta
-	// TextModels is the Ollama-only model snapshot. Meta.Models also contains image and speech models, so it cannot safely detect out-of-band text model changes by itself.
+	// TextModels is the text runtime's model snapshot from the handshake. Meta.Models also contains image and speech models, so it cannot safely detect out-of-band text model changes by itself. nil disables text runtime monitoring; an empty, non-nil slice monitors a runtime that was unreachable at the handshake, so the session re-registers once the runtime comes up.
 	TextModels []string
 	// TextResponsesSupported records the Ollama version feature gate independently of whether an installed completion model currently advertises that capability.
 	TextResponsesSupported bool
@@ -116,6 +116,9 @@ type TerminalDisconnectError struct {
 }
 
 var ErrMetadataChanged = errors.New("local runtime metadata changed")
+
+// ErrGatewayClosed reports that the gateway ended the session with a normal or going-away close frame. The gateway sends exactly that close for every session it drops — a missed heartbeat, a replica shutting down for a deploy, an admin action — so it is a reason to reconnect, not to stop: returning nil here made the reconnect loop treat the drop as a clean shutdown, and the agent process exited and waited for its supervisor to restart it. An unrecoverable server-side decision arrives as a Disconnect frame instead (TerminalDisconnectError).
+var ErrGatewayClosed = errors.New("gateway closed the session")
 
 func (e *TerminalDisconnectError) Error() string {
 	return "gateway disconnect (terminal): " + e.Code + ": " + e.Reason
@@ -286,7 +289,7 @@ func resourcePools(policy protocol.ResourcePolicy) (map[protocol.RuntimeKind]cha
 	return pools, limits
 }
 
-// Run connects, authenticates, and runs the session. Returns when the connection ends — nil for a clean shutdown, non-nil for any error. Callers re-invoke after a backoff for the reconnect loop.
+// Run connects, authenticates, and runs the session. Returns when the connection ends: nil only when the session was closed locally, ErrGatewayClosed when the gateway closed it, and another non-nil error for any failure. Callers re-invoke after a backoff for the reconnect loop.
 func (c *Client) Run(ctx context.Context) error {
 	if err := c.connectAndAuth(ctx); err != nil {
 		return err
@@ -506,7 +509,7 @@ func (c *Client) readerLoop(ctx context.Context) error {
 		_, raw, err := c.conn.ReadMessage()
 		if err != nil {
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				return nil
+				return ErrGatewayClosed
 			}
 			return fmt.Errorf("ws read: %w", err)
 		}
