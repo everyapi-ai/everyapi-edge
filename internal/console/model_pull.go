@@ -14,6 +14,9 @@ import (
 )
 
 func (h *handler) startPull(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOllamaOnly(w) {
+		return
+	}
 	var input struct {
 		Name string `json:"name"`
 	}

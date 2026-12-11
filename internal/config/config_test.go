@@ -1,8 +1,12 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/everyapi-ai/everyapi-edge/internal/protocol"
+	edgeruntime "github.com/everyapi-ai/everyapi-edge/internal/runtime"
 )
 
 func validBase() Config {
@@ -264,5 +268,96 @@ func TestValidateRejectsInvalidResourcePolicy(t *testing.T) {
 				t.Fatalf("Validate() = %v, want error containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestFromEnvDefaultsToTheOllamaTextRuntime(t *testing.T) {
+	t.Setenv("EVERYAPI_TEXT_RUNTIME_API", "")
+	cfg := FromEnv()
+	if cfg.TextRuntimeAPI != edgeruntime.TextAPIOllama || cfg.TextRuntime().IsOpenAI() {
+		t.Fatalf("TextRuntimeAPI = %q", cfg.TextRuntimeAPI)
+	}
+}
+
+func TestFromEnvReadsAnOpenAICompatibleTextRuntime(t *testing.T) {
+	t.Setenv("EVERYAPI_TEXT_RUNTIME_API", "OpenAI")
+	t.Setenv("EVERYAPI_TEXT_RUNTIME_API_KEY", " s3cret ")
+	t.Setenv("EVERYAPI_TEXT_RUNTIME_CAPABILITIES", "Chat, responses,chat, vision")
+	cfg := FromEnv()
+	rt := cfg.TextRuntime()
+	if !rt.IsOpenAI() || rt.APIKey != "s3cret" || rt.URL != cfg.OllamaURL {
+		t.Fatalf("text runtime = %#v", rt)
+	}
+	want := []protocol.CapabilityID{protocol.CapabilityTextChat, protocol.CapabilityTextResponses, protocol.CapabilityTextVision}
+	if !reflect.DeepEqual(cfg.TextRuntimeCapabilities, want) {
+		t.Fatalf("capabilities = %v", cfg.TextRuntimeCapabilities)
+	}
+}
+
+func TestFromEnvPrefersTheTextRuntimeURL(t *testing.T) {
+	t.Setenv("OLLAMA_URL", "http://ollama:11434")
+	t.Setenv("EVERYAPI_TEXT_RUNTIME_URL", " http://host.docker.internal:8003 ")
+	t.Setenv("EVERYAPI_TEXT_RUNTIME_VRAM_MB", "20480")
+	cfg := FromEnv()
+	if cfg.OllamaURL != "http://host.docker.internal:8003" || cfg.TextRuntimeVRAMMB != 20480 {
+		t.Fatalf("OllamaURL = %q, VRAM = %d: the Compose files hardcode OLLAMA_URL, so the text runtime URL must win", cfg.OllamaURL, cfg.TextRuntimeVRAMMB)
+	}
+}
+
+func TestValidateTextRuntime(t *testing.T) {
+	cases := []struct {
+		name    string
+		edit    func(*Config)
+		wantErr string
+	}{
+		{"zero value is Ollama", func(c *Config) {}, ""},
+		{"openai with default chat", func(c *Config) {
+			c.TextRuntimeAPI = edgeruntime.TextAPIOpenAI
+			c.TextRuntimeCapabilities = []protocol.CapabilityID{protocol.CapabilityTextChat}
+		}, ""},
+		{"unknown api", func(c *Config) { c.TextRuntimeAPI = "vllm" }, "EVERYAPI_TEXT_RUNTIME_API"},
+		{"openai without capabilities", func(c *Config) { c.TextRuntimeAPI = edgeruntime.TextAPIOpenAI }, "must name at least one"},
+		{"openai with unknown capability", func(c *Config) {
+			c.TextRuntimeAPI = edgeruntime.TextAPIOpenAI
+			c.TextRuntimeCapabilities = []protocol.CapabilityID{"text.chats"}
+		}, `unknown capability "chats"`},
+		{"api key on ollama", func(c *Config) { c.TextRuntimeAPIKey = "s3cret" }, "applies only to"},
+		{"vram on ollama", func(c *Config) { c.TextRuntimeVRAMMB = 1024 }, "Ollama reports its own memory"},
+		{"openai url ending in /v1", func(c *Config) {
+			c.TextRuntimeAPI = edgeruntime.TextAPIOpenAI
+			c.TextRuntimeCapabilities = []protocol.CapabilityID{protocol.CapabilityTextChat}
+			c.OllamaURL = "http://host.docker.internal:8000/v1/"
+		}, `use "http://host.docker.internal:8000"`},
+		{"openai negative vram", func(c *Config) {
+			c.TextRuntimeAPI = edgeruntime.TextAPIOpenAI
+			c.TextRuntimeCapabilities = []protocol.CapabilityID{protocol.CapabilityTextChat}
+			c.TextRuntimeVRAMMB = -1
+		}, "must not be negative"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validBase()
+			tc.edit(&cfg)
+			err := cfg.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Validate = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDeclaredTextCapabilitiesFollowTheCanonicalOrder(t *testing.T) {
+	got, responses := DeclaredTextCapabilities([]protocol.CapabilityID{protocol.CapabilityTextEmbedding, protocol.CapabilityTextChat}, []string{"b", " a ", "b", ""})
+	if responses {
+		t.Fatal("responses was not declared")
+	}
+	if len(got) != 2 || got[0].ID != protocol.CapabilityTextChat || got[1].ID != protocol.CapabilityTextEmbedding || got[1].Paths[0] != "/v1/embeddings" || strings.Join(got[0].Models, ",") != "a,b" {
+		t.Fatalf("capabilities = %#v", got)
 	}
 }

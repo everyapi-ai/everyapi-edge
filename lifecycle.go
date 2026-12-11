@@ -132,20 +132,20 @@ func runGatewayLifecycle(
 		sessionMeta := rediscoverUntilStable(metadataRefresh, func() protocol.NodeMeta {
 			sessionMeta := meta
 			sessionMeta.ResourcePolicy = resourcePolicy
-			models, modelErr := discoverOllamaModels(ctx, cfg.OllamaURL)
+			models, modelErr := discoverTextModels(ctx, cfg.TextRuntime())
 			if modelErr != nil {
 				textModels = nil
-				log.Printf("warning: could not discover Ollama models: %v", modelErr)
+				log.Printf("warning: could not discover text runtime models: %v", modelErr)
 			} else {
 				textModels = append([]string{}, models...)
 				sessionMeta.Models = mergeModels(sessionMeta.Models, models)
-				textCapabilities, responsesSupported, capabilityErr := discoverTextRuntimeState(ctx, cfg.OllamaURL, models)
+				textCapabilities, responsesSupported, capabilityErr := discoverTextRuntimeState(ctx, cfg.TextRuntime(), cfg.TextRuntimeCapabilities, models)
 				textResponsesSupported = responsesSupported
 				sessionMeta.Capabilities = append(sessionMeta.Capabilities, textCapabilities...)
 				if capabilityErr != nil {
-					log.Printf("warning: some Ollama model capabilities could not be discovered: %v", capabilityErr)
+					log.Printf("warning: some text model capabilities could not be discovered: %v", capabilityErr)
 				}
-				log.Printf("discovered %d Ollama models", len(models))
+				log.Printf("discovered %d text models (%s runtime)", len(models), cfg.TextRuntime().API)
 			}
 			if cfg.DiffusersURL != "" {
 				health, healthErr := edgeruntime.NewImageClient(cfg.DiffusersURL, &http.Client{Timeout: 10 * time.Second}).Health(ctx)
@@ -213,6 +213,8 @@ func runGatewayLifecycle(
 		cli, err := client.New(client.Config{
 			GatewayURL:             cfg.GatewayURL,
 			OllamaURL:              cfg.OllamaURL,
+			TextRuntime:            cfg.TextRuntime(),
+			TextRuntimeVRAMBytes:   int64(cfg.TextRuntimeVRAMMB) << 20,
 			DiffusersURL:           cfg.DiffusersURL,
 			SpeechURL:              cfg.SpeechURL,
 			TranscriptionURL:       cfg.TranscriptionURL,

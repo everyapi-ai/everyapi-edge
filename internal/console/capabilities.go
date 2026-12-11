@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/everyapi-ai/everyapi-edge/internal/config"
 	"github.com/everyapi-ai/everyapi-edge/internal/protocol"
 	edgeruntime "github.com/everyapi-ai/everyapi-edge/internal/runtime"
 )
@@ -97,6 +98,14 @@ func (h *handler) textCapabilities(r *http.Request) []protocol.Capability {
 	models, err := h.textClient().InstalledModels(r.Context())
 	if err != nil {
 		return []protocol.Capability{unavailableCapability(protocol.CapabilityTextChat, protocol.RuntimeText, "text runtime is unavailable"), unavailableCapability(protocol.CapabilityTextCompletion, protocol.RuntimeText, "text runtime is unavailable"), unavailableCapability(protocol.CapabilityTextResponses, protocol.RuntimeText, "text runtime is unavailable"), unavailableCapability(protocol.CapabilityTextEmbedding, protocol.RuntimeText, "text runtime is unavailable"), unavailableCapability(protocol.CapabilityTextVision, protocol.RuntimeText, "text runtime is unavailable")}
+	}
+	if h.textRuntimeConfig().IsOpenAI() {
+		names := make([]string, 0, len(models))
+		for _, installed := range models {
+			names = append(names, installed.Name)
+		}
+		declared, _ := config.DeclaredTextCapabilities(h.cfg.TextRuntimeCapabilities, names)
+		return declared
 	}
 	modelsByID := map[protocol.CapabilityID][]string{}
 	responsesSupported, _ := h.textClient().SupportsResponses(r.Context())

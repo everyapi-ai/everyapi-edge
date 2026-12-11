@@ -63,6 +63,8 @@ type Target struct {
 	kind    Kind
 	baseURL string
 	client  HTTPDoer
+	// apiKey is sent as a bearer token on every request to this target. Only an OpenAI-compatible text runtime started with an API key uses it; it is per target so the key never reaches another local runtime.
+	apiKey string
 }
 
 func newTarget(kind Kind, baseURL string, client HTTPDoer) *Target {
@@ -84,6 +86,13 @@ func (t *Target) Do(ctx context.Context, method, path string, headers http.Heade
 		return nil, &RequestError{Op: "build", Err: err}
 	}
 	request.Header = headers.Clone()
+	if request.Header == nil {
+		request.Header = http.Header{}
+	}
+	if t.apiKey != "" {
+		// Set, not Add: whatever Authorization the gateway forwarded belongs to the buyer's call to EveryAPI, never to the local runtime.
+		request.Header.Set("Authorization", "Bearer "+t.apiKey)
+	}
 	response, err := t.client.Do(request)
 	if err != nil {
 		return nil, &RequestError{Op: "send", Err: err}
@@ -144,6 +153,11 @@ func NewRouterWithAdvanced(textURL, imageURL, speechURL, transcriptionURL, video
 		render:        newTarget(KindRender, renderURL, client),
 		rerank:        newTarget(KindRerank, rerankURL, client),
 	}
+}
+
+// SetTextAPIKey makes every request routed to the text runtime carry the key; see Target.apiKey.
+func (r *Router) SetTextAPIKey(key string) {
+	r.text.apiKey = strings.TrimSpace(key)
 }
 
 func (r *Router) Resolve(path string) (*Target, error) {

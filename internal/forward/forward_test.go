@@ -442,3 +442,32 @@ func TestHandleAllowsCPUTTSWhileGPURequestIsRunning(t *testing.T) {
 }
 
 func nopSend(protocol.ChunkBody) error { return nil }
+
+func TestTextAPIKeyReachesOnlyTheTextRuntime(t *testing.T) {
+	text := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer local-key" {
+			t.Errorf("text runtime Authorization = %q: the buyer's gateway credential must be replaced by the local runtime key", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer text.Close()
+	image := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("image runtime received Authorization %q; the text runtime key must not leave the text runtime", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[]}`)
+	}))
+	defer image.Close()
+
+	f := New(text.URL, image.URL, "")
+	f.SetTextAPIKey("local-key")
+	headers := map[string]string{"Authorization": "Bearer buyer-key"}
+	if _, errBody := f.Handle(context.Background(), protocol.RequestBody{Method: http.MethodPost, Path: "/v1/chat/completions", Headers: headers, Body: []byte(`{"model":"m"}`)}, nopSend); errBody != nil {
+		t.Fatalf("text request: %+v", errBody)
+	}
+	if _, errBody := f.Handle(context.Background(), protocol.RequestBody{Method: http.MethodPost, Path: "/v1/images/generations", Body: []byte(`{"model":"m"}`)}, nopSend); errBody != nil {
+		t.Fatalf("image request: %+v", errBody)
+	}
+}

@@ -185,6 +185,9 @@ services:
     image: ghcr.io/everyapi-ai/everyapi-edge:${EVERYAPI_EDGE_VERSION:-latest}
     container_name: everyapi-edge-agent
     restart: unless-stopped
+    # Lets EVERYAPI_TEXT_RUNTIME_URL reach an OpenAI-compatible server running on the host, as Docker Desktop already does.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       diffusers:
         condition: service_healthy
@@ -203,6 +206,11 @@ services:
       EVERYAPI_NODE_ID: ${EVERYAPI_NODE_ID:?node id required}
       EVERYAPI_REGISTRATION_TOKEN: ${EVERYAPI_REGISTRATION_TOKEN:-}
       OLLAMA_URL: http://ollama:11434
+      EVERYAPI_TEXT_RUNTIME_URL: ${EVERYAPI_TEXT_RUNTIME_URL:-}
+      EVERYAPI_TEXT_RUNTIME_API: ${EVERYAPI_TEXT_RUNTIME_API:-}
+      EVERYAPI_TEXT_RUNTIME_CAPABILITIES: ${EVERYAPI_TEXT_RUNTIME_CAPABILITIES:-}
+      EVERYAPI_TEXT_RUNTIME_API_KEY: ${EVERYAPI_TEXT_RUNTIME_API_KEY:-}
+      EVERYAPI_TEXT_RUNTIME_VRAM_MB: ${EVERYAPI_TEXT_RUNTIME_VRAM_MB:-}
       EVERYAPI_OLLAMA_STORAGE_PATH: /models
       EVERYAPI_DIFFUSERS_URL: http://diffusers:8188
       EVERYAPI_SPEECH_URL: http://speech:8189

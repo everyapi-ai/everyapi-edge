@@ -11,6 +11,15 @@ import (
 )
 
 func (h *handler) runtime(w http.ResponseWriter, r *http.Request) {
+	if h.textRuntimeConfig().IsOpenAI() {
+		// No version route and no loaded-model report: reachability is what can be shown.
+		if _, err := h.textClient().Models(r.Context()); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, Runtime{Version: "openai-compatible", Models: []RuntimeModel{}})
+		return
+	}
 	versionResponse, err := h.textClient().Do(r.Context(), http.MethodGet, "/api/version", nil, nil)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
@@ -48,7 +57,9 @@ func (h *handler) overview(w http.ResponseWriter, r *http.Request) {
 	overview.UpdateVersion = h.update.Version
 	overview.UpdateError = h.update.Error
 	h.mu.RUnlock()
-	if models, err := h.loadedRuntimeModels(r.Context()); err == nil {
+	if h.textRuntimeConfig().IsOpenAI() {
+		overview.LoadedVRAMBytes += h.cfg.TextRuntimeVRAMBytes
+	} else if models, err := h.loadedRuntimeModels(r.Context()); err == nil {
 		for _, model := range models {
 			overview.LoadedVRAMBytes += model.SizeVRAM
 		}

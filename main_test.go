@@ -33,9 +33,9 @@ func TestDiscoverOllamaModelsUsesTagNamesAndDeduplicates(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := discoverOllamaModels(context.Background(), srv.URL)
+	got, err := discoverTextModels(context.Background(), edgeruntime.TextRuntime{URL: srv.URL})
 	if err != nil {
-		t.Fatalf("discoverOllamaModels: %v", err)
+		t.Fatalf("discoverTextModels: %v", err)
 	}
 	want := []string{"llama3.1:8b", "qwen2.5:7b"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -69,7 +69,7 @@ func TestDiscoverTextCapabilitiesUsesExactModelContracts(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := discoverTextCapabilities(context.Background(), srv.URL, []string{"qwen3:8b", "nomic-embed", "gemma3:4b"})
+	got, err := discoverTextCapabilities(context.Background(), edgeruntime.TextRuntime{URL: srv.URL}, nil, []string{"qwen3:8b", "nomic-embed", "gemma3:4b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +82,54 @@ func TestDiscoverTextCapabilitiesUsesExactModelContracts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("capabilities = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverOpenAICompatibleRuntimeListsV1ModelsWithItsKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Fatalf("path = %q: an OpenAI-compatible runtime has no native Ollama routes", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer s3cret" {
+			t.Fatalf("Authorization = %q", got)
+		}
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen4-35b-a3b"},{"id":"inkling-2-mini"},{"id":"qwen4-35b-a3b"},{"id":""}]}`)
+	}))
+	defer srv.Close()
+
+	rt := edgeruntime.TextRuntime{URL: srv.URL, API: edgeruntime.TextAPIOpenAI, APIKey: "s3cret"}
+	got, err := discoverTextModels(context.Background(), rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "inkling-2-mini,qwen4-35b-a3b" {
+		t.Fatalf("models = %v", got)
+	}
+}
+
+func TestOpenAICompatibleRuntimeReportsDeclaredCapabilitiesForEveryModel(t *testing.T) {
+	rt := edgeruntime.TextRuntime{URL: "http://127.0.0.1:1", API: edgeruntime.TextAPIOpenAI}
+	declared := []protocol.CapabilityID{protocol.CapabilityTextVision, protocol.CapabilityTextChat, protocol.CapabilityTextResponses}
+	got, responses, err := discoverTextRuntimeState(context.Background(), rt, declared, []string{"qwen4-35b-a3b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !responses {
+		t.Fatal("a declared responses capability must count as responses support")
+	}
+	models := []string{"qwen4-35b-a3b"}
+	want := []protocol.Capability{
+		{ID: protocol.CapabilityTextChat, Runtime: protocol.RuntimeText, Status: protocol.CapabilityReady, Models: models, Paths: []string{"/v1/chat/completions"}},
+		{ID: protocol.CapabilityTextResponses, Runtime: protocol.RuntimeText, Status: protocol.CapabilityReady, Models: models, Paths: []string{"/v1/responses"}},
+		{ID: protocol.CapabilityTextVision, Runtime: protocol.RuntimeText, Status: protocol.CapabilityReady, Models: models, Paths: []string{"/v1/chat/completions"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("capabilities = %#v, want %#v", got, want)
+	}
+
+	none, _, err := discoverTextRuntimeState(context.Background(), rt, declared, nil)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("no models must advertise no capabilities, got %#v (%v)", none, err)
 	}
 }
 

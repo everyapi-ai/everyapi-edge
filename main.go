@@ -141,16 +141,19 @@ func main() {
 	logSink.store.Store(store)
 	defer logSink.store.Store(nil)
 	consoleHandlers := console.NewHandlers(console.Config{
-		OllamaURL:        cfg.OllamaURL,
-		DiffusersURL:     cfg.DiffusersURL,
-		SpeechURL:        cfg.SpeechURL,
-		TranscriptionURL: cfg.TranscriptionURL,
-		VideoURL:         cfg.VideoURL,
-		RenderURL:        cfg.RenderURL,
-		RerankURL:        cfg.RerankURL,
-		ConsoleToken:     consoleToken,
-		ConsoleAddr:      cfg.ConsoleAddr,
-		AllowedHosts:     cfg.ConsoleAllowedHosts,
+		OllamaURL:               cfg.OllamaURL,
+		TextRuntime:             cfg.TextRuntime(),
+		TextRuntimeCapabilities: cfg.TextRuntimeCapabilities,
+		TextRuntimeVRAMBytes:    int64(cfg.TextRuntimeVRAMMB) << 20,
+		DiffusersURL:            cfg.DiffusersURL,
+		SpeechURL:               cfg.SpeechURL,
+		TranscriptionURL:        cfg.TranscriptionURL,
+		VideoURL:                cfg.VideoURL,
+		RenderURL:               cfg.RenderURL,
+		RerankURL:               cfg.RerankURL,
+		ConsoleToken:            consoleToken,
+		ConsoleAddr:             cfg.ConsoleAddr,
+		AllowedHosts:            cfg.ConsoleAllowedHosts,
 		RotateConsoleToken: func() (string, error) {
 			return rotateConsoleToken(cfg.IdentityPath)
 		},
@@ -199,6 +202,7 @@ func main() {
 	}
 
 	fwd := forward.NewWithRerank(cfg.OllamaURL, cfg.DiffusersURL, cfg.SpeechURL, cfg.TranscriptionURL, cfg.VideoURL, cfg.RenderURL, cfg.RerankURL)
+	fwd.SetTextAPIKey(cfg.TextRuntimeAPIKey)
 	var requests sync.Map
 	fwd.Observer = forward.ObserverFuncs{
 		StartedFunc: func(event forward.RequestEvent) {
@@ -398,19 +402,23 @@ func isAllowedRemoteControl(method, rawPath string) bool {
 	return false
 }
 
-// discoverOllamaModels reads the native Ollama tag list immediately before a gateway handshake. The gateway uses this list to create routable channel abilities, so reporting a static or stale list would make an online node appear healthy while accepting no buyer traffic.
-func discoverOllamaModels(ctx context.Context, ollamaURL string) ([]string, error) {
+// discoverTextModels reads the text runtime's model list (Ollama's native tag list, or /v1/models) immediately before a gateway handshake. The gateway uses this list to create routable channel abilities, so reporting a static or stale list would make an online node appear healthy while accepting no buyer traffic.
+func discoverTextModels(ctx context.Context, rt edgeruntime.TextRuntime) ([]string, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	return edgeruntime.NewTextClient(ollamaURL, client).Models(ctx)
+	return edgeruntime.NewTextClientForRuntime(rt, client).Models(ctx)
 }
 
-func discoverTextCapabilities(ctx context.Context, ollamaURL string, models []string) ([]protocol.Capability, error) {
-	capabilities, _, err := discoverTextRuntimeState(ctx, ollamaURL, models)
+func discoverTextCapabilities(ctx context.Context, rt edgeruntime.TextRuntime, declared []protocol.CapabilityID, models []string) ([]protocol.Capability, error) {
+	capabilities, _, err := discoverTextRuntimeState(ctx, rt, declared, models)
 	return capabilities, err
 }
 
-func discoverTextRuntimeState(ctx context.Context, ollamaURL string, models []string) ([]protocol.Capability, bool, error) {
-	client := edgeruntime.NewTextClient(ollamaURL, &http.Client{Timeout: 10 * time.Second})
+func discoverTextRuntimeState(ctx context.Context, rt edgeruntime.TextRuntime, declared []protocol.CapabilityID, models []string) ([]protocol.Capability, bool, error) {
+	if rt.IsOpenAI() {
+		capabilities, responses := config.DeclaredTextCapabilities(declared, models)
+		return capabilities, responses, nil
+	}
+	client := edgeruntime.NewTextClientForRuntime(rt, &http.Client{Timeout: 10 * time.Second})
 	modelsByCapability := map[protocol.CapabilityID][]string{}
 	var discoveryErrors []error
 	responsesSupported, responsesErr := client.SupportsResponses(ctx)

@@ -25,6 +25,7 @@ import (
 
 	"github.com/everyapi-ai/everyapi-edge/internal/identity"
 	"github.com/everyapi-ai/everyapi-edge/internal/protocol"
+	edgeruntime "github.com/everyapi-ai/everyapi-edge/internal/runtime"
 )
 
 // Config is what main.go passes in. Everything is required except HTTPClient (defaulted) and Handler (allowed nil for tests).
@@ -55,6 +56,10 @@ type Config struct {
 	MaxConcurrentRequests int
 	// Log receives agent diagnostics that would otherwise only go to stderr. main routes this into both docker logs and the supplier-local console. OllamaURL is the local model runtime, used only by the auto-pull path: the gateway's Welcome frame names models this node is missing from its owner's declared target set, and the agent pulls them here. Empty disables auto-pull.
 	OllamaURL string
+	// TextRuntime is the text runtime's dialect and credentials; its URL falls back to OllamaURL when empty. An OpenAI-compatible runtime has no VRAM report, no model pulls and a /v1/models inventory, and every probe below honours that.
+	TextRuntime edgeruntime.TextRuntime
+	// TextRuntimeVRAMBytes is the memory an OpenAI-compatible text runtime was declared to hold. It stands in for Ollama's /api/ps report, which such a runtime does not have.
+	TextRuntimeVRAMBytes int64
 	// Local runtime URLs are queried only for their bounded /health resource snapshots so heartbeat scheduling accounts for every GPU runtime managed by this node.
 	DiffusersURL     string
 	SpeechURL        string
@@ -1296,9 +1301,22 @@ func sanitizePerformanceSamples(samples []protocol.RuntimePerformanceSample) []p
 	return result
 }
 
+// textRuntime is the configured text runtime with its URL defaulted to OllamaURL.
+func (c *Client) textRuntime() edgeruntime.TextRuntime {
+	rt := c.cfg.TextRuntime
+	if rt.URL == "" {
+		rt.URL = c.cfg.OllamaURL
+	}
+	return rt
+}
+
 func (c *Client) ollamaVRAMBytes(ctx context.Context) int64 {
 	if c.cfg.OllamaURL == "" {
 		return 0
+	}
+	// An OpenAI-compatible server has no /api/ps and reserves its memory at startup, so the declared figure is the best the agent can know.
+	if c.textRuntime().IsOpenAI() {
+		return c.cfg.TextRuntimeVRAMBytes
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.cfg.OllamaURL, "/")+"/api/ps", nil)
 	if err != nil {
@@ -1372,6 +1390,14 @@ func (c *Client) runtimeCapabilities(ctx context.Context, baseURL string, kind p
 }
 
 func (c *Client) probeTextRuntimeFingerprint(ctx context.Context) string {
+	if rt := c.textRuntime(); rt.IsOpenAI() {
+		models, err := edgeruntime.NewTextClientForRuntime(rt, c.cfg.HTTPClient).Models(ctx)
+		if err != nil || len(normalizedFingerprintStrings(models)) == 0 {
+			return "unavailable"
+		}
+		// Responses support is declared by the operator, not probed, so it is the same value the session baseline was built from.
+		return textRuntimeFingerprint(models, c.cfg.TextResponsesSupported)
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.cfg.OllamaURL, "/")+"/api/tags", nil)
 	if err != nil {
 		return "unavailable"

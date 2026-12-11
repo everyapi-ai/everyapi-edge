@@ -152,11 +152,19 @@ New-Item -ItemType Directory -Force -Path $modelRoot, $imageModelRoot, $speechMo
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "data/render-workflows"), (Join-Path $InstallDir "data/render") | Out-Null
 $envPath = Join-Path $InstallDir ".env"
 $consoleToken = ""
+# Operator-set text runtime settings (see README, "OpenAI-compatible text runtimes"). The installer never sets them, only carries them across the .env rewrite.
+$preservedKeys = @("EVERYAPI_TEXT_RUNTIME_URL", "EVERYAPI_TEXT_RUNTIME_API", "EVERYAPI_TEXT_RUNTIME_CAPABILITIES", "EVERYAPI_TEXT_RUNTIME_API_KEY", "EVERYAPI_TEXT_RUNTIME_VRAM_MB")
+$preserved = [ordered]@{}
+foreach ($key in $preservedKeys) { $preserved[$key] = "" }
 if (Test-Path -LiteralPath $envPath) {
     foreach ($line in Get-Content -LiteralPath $envPath) {
-        if ($line.StartsWith("EVERYAPI_CONSOLE_TOKEN=")) {
+        if (-not $consoleToken -and $line.StartsWith("EVERYAPI_CONSOLE_TOKEN=")) {
             $consoleToken = $line.Substring("EVERYAPI_CONSOLE_TOKEN=".Length)
-            break
+        }
+        foreach ($key in $preservedKeys) {
+            if ($line.StartsWith("$key=")) {
+                $preserved[$key] = $line.Substring($key.Length + 1)
+            }
         }
     }
 }
@@ -190,6 +198,9 @@ $envLines = @(
     "EVERYAPI_RENDER_WORKFLOW_PATH=./data/render-workflows",
     "EVERYAPI_CONSOLE_TOKEN=$consoleToken"
 )
+foreach ($key in $preservedKeys) {
+    $envLines += "$key=$($preserved[$key])"
+}
 [IO.File]::WriteAllLines($temporaryEnv, $envLines, [Text.UTF8Encoding]::new($false))
 Move-Item -LiteralPath $temporaryEnv -Destination $envPath -Force
 

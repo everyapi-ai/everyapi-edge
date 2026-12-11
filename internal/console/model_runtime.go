@@ -12,6 +12,9 @@ import (
 )
 
 func (h *handler) benchmarkModel(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOllamaOnly(w) {
+		return
+	}
 	var input struct {
 		Model         string `json:"model"`
 		ReleaseLoaded bool   `json:"release_loaded"`
@@ -95,6 +98,9 @@ func (h *handler) runModelBenchmark(ctx context.Context, model string) (ModelBen
 }
 
 func (h *handler) unloadRuntimeModel(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOllamaOnly(w) {
+		return
+	}
 	var input struct {
 		Model string `json:"model"`
 	}
@@ -110,6 +116,9 @@ func (h *handler) unloadRuntimeModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) unloadAllRuntimeModels(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOllamaOnly(w) {
+		return
+	}
 	models, err := h.loadedRuntimeModels(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
@@ -148,6 +157,9 @@ func (h *handler) unloadRuntimeModelByName(ctx context.Context, name string) err
 }
 
 func (h *handler) loadedRuntimeModels(ctx context.Context) ([]RuntimeModel, error) {
+	if h.textRuntimeConfig().IsOpenAI() {
+		return []RuntimeModel{}, nil
+	}
 	response, err := h.textClient().Do(ctx, http.MethodGet, "/api/ps", nil, nil)
 	if err != nil {
 		return nil, err

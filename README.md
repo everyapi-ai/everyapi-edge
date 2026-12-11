@@ -131,6 +131,26 @@ ComfyUI is optional and is not bundled. Diffusers provides the stable generation
 
 Completion-capable Ollama models are exposed through `POST /v1/chat/completions`, `POST /v1/completions`, and `POST /v1/responses`. Ollama remains stateless, so the gateway implements `previous_response_id` itself: stored response context is AES-256-GCM encrypted, isolated by authenticated user and organization, bounded to 1 MiB, and expires after seven days. Responses storage follows the API default; send `store=false` to disable it. `DELETE /v1/responses/{response_id}` removes owned state, and `POST /v1/responses/compact` asks the selected local model to produce a constrained compact context that replaces the prior state chain.
 
+### OpenAI-compatible text runtimes
+
+The text runtime does not have to be Ollama. Any server that speaks the OpenAI `/v1/*` surface (seppia, vLLM, llama.cpp `llama-server`, LM Studio) can serve buyers instead. Add to the install's `.env` and run `docker compose up -d` again; the installer keeps these lines when it updates the node:
+
+```bash
+EVERYAPI_TEXT_RUNTIME_URL=http://host.docker.internal:8003  # base URL, without /v1
+EVERYAPI_TEXT_RUNTIME_API=openai
+EVERYAPI_TEXT_RUNTIME_CAPABILITIES=chat,responses           # what the server really serves; default chat
+EVERYAPI_TEXT_RUNTIME_API_KEY=...                           # only if the server was started with an API key
+EVERYAPI_TEXT_RUNTIME_VRAM_MB=20480                         # GPU memory the server holds
+```
+
+`host.docker.internal` reaches a server running on the host from the agent container. A server on the host must listen on an address the container can reach, not only `127.0.0.1`; protect it with an API key when it does. Outside Compose, `OLLAMA_URL` works as the URL too, and `EVERYAPI_TEXT_RUNTIME_URL` wins when both are set.
+
+The agent lists models from `GET /v1/models` and forwards `/v1/*` requests unchanged. Such a server cannot report what each model supports, so every listed model is offered with the declared capabilities: `chat`, `completion`, `responses`, `embedding`, `vision`. Declare only what the server serves; a capability it lacks sends buyers to a failing endpoint. The API key is sent as a bearer token to the text runtime alone and replaces any `Authorization` header on the forwarded request.
+
+These servers reserve their GPU memory at startup and do not report it, so declare it with `EVERYAPI_TEXT_RUNTIME_VRAM_MB`. Otherwise the agent counts that memory as free, and image, video or rerank jobs on the same GPU are admitted without room to run.
+
+Pulling, deleting, unloading and benchmarking models, the chat playground and automatic model pulls rely on Ollama's native API and are unavailable in this mode: the server serves the models it was started with. The bundled `ollama` container keeps running but receives no traffic; `docker compose stop ollama` frees its memory.
+
 ## Speech
 
 The speech runtime advertises `hexgrad/Kokoro-82M` and serves the OpenAI-compatible `POST /v1/audio/speech` endpoint. Weights and voices are about 330 MB and download into `$HOME/.everyapi/edge/speech` at startup; the node does not advertise the model until every voice it offers is warm, so no buyer request ever waits on a download. Peak VRAM stays under 1 GB, so the speech container shares the card with Ollama and Diffusers rather than needing one of its own.

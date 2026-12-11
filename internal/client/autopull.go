@@ -32,6 +32,13 @@ func (c *Client) pullRecommendedModels(ctx context.Context, models []string) {
 	if c.cfg.OllamaURL == "" {
 		return
 	}
+	if c.textRuntime().IsOpenAI() {
+		// An OpenAI-compatible server serves the models it was started with; there is nothing to pull into it.
+		if len(models) > 0 {
+			c.log("info", fmt.Sprintf("auto-pull: skipping %d recommended models; the OpenAI-compatible text runtime cannot pull models", len(models)))
+		}
+		return
+	}
 	if len(models) > maxAutoPullModels {
 		c.log("info", fmt.Sprintf("auto-pull: gateway asked for %d models, capping at %d", len(models), maxAutoPullModels))
 		models = models[:maxAutoPullModels]

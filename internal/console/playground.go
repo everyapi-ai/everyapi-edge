@@ -17,6 +17,9 @@ import (
 )
 
 func (h *handler) playgroundChat(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOllamaOnly(w) {
+		return
+	}
 	var input playgroundInput
 	if err := json.NewDecoder(io.LimitReader(r.Body, 6<<20)).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("a valid model and chat messages are required"))

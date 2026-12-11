@@ -75,6 +75,12 @@ COUNTRY=""
 WORKLOADS=""
 CONSOLE_PORT=""
 CONSOLE_TOKEN=""
+# Operator-set text runtime settings (see README, "OpenAI-compatible text runtimes"). The installer never sets them, only carries them across the .env rewrite.
+TEXT_RUNTIME_URL=""
+TEXT_RUNTIME_API=""
+TEXT_RUNTIME_CAPABILITIES=""
+TEXT_RUNTIME_API_KEY=""
+TEXT_RUNTIME_VRAM_MB=""
 EXISTING_INSTALL=0
 UPGRADE_MODE=0
 
@@ -287,6 +293,11 @@ if [ -d "$INSTALL_DIR" ]; then
   WORKLOADS=$(read_existing_env_value EVERYAPI_WORKLOADS)
   CONSOLE_PORT=$(read_existing_env_value EVERYAPI_CONSOLE_PORT)
   CONSOLE_TOKEN=$(read_existing_env_value EVERYAPI_CONSOLE_TOKEN)
+  TEXT_RUNTIME_URL=$(read_existing_env_value EVERYAPI_TEXT_RUNTIME_URL)
+  TEXT_RUNTIME_API=$(read_existing_env_value EVERYAPI_TEXT_RUNTIME_API)
+  TEXT_RUNTIME_CAPABILITIES=$(read_existing_env_value EVERYAPI_TEXT_RUNTIME_CAPABILITIES)
+  TEXT_RUNTIME_API_KEY=$(read_existing_env_value EVERYAPI_TEXT_RUNTIME_API_KEY)
+  TEXT_RUNTIME_VRAM_MB=$(read_existing_env_value EVERYAPI_TEXT_RUNTIME_VRAM_MB)
   if [ -s "$INSTALL_DIR/data/agent/identity.json" ]; then
     if [ "$REKEY_MODE" -eq 1 ]; then
 	  if [ -f "$INSTALL_DIR/data/agent/identity.json.rekey-backup" ]; then
@@ -317,6 +328,11 @@ validate_no_newlines "country" "$COUNTRY"
 validate_no_newlines "workloads" "$WORKLOADS"
 validate_no_newlines "console port" "$CONSOLE_PORT"
 validate_no_newlines "console token" "$CONSOLE_TOKEN"
+validate_no_newlines "text runtime URL" "$TEXT_RUNTIME_URL"
+validate_no_newlines "text runtime API" "$TEXT_RUNTIME_API"
+validate_no_newlines "text runtime capabilities" "$TEXT_RUNTIME_CAPABILITIES"
+validate_no_newlines "text runtime API key" "$TEXT_RUNTIME_API_KEY"
+validate_no_newlines "text runtime VRAM" "$TEXT_RUNTIME_VRAM_MB"
 if [ -n "$COUNTRY" ] && [[ ! "$COUNTRY" =~ ^[A-Z]{2}$ ]]; then
   err "country must be an uppercase ISO 3166-1 alpha-2 code"
   exit 1
@@ -814,6 +830,11 @@ EVERYAPI_WORKLOADS=$WORKLOADS
 EVERYAPI_RENDER_WORKFLOW_PATH=./data/render-workflows
 EVERYAPI_CONSOLE_PORT=$CONSOLE_PORT
 EVERYAPI_CONSOLE_TOKEN=$CONSOLE_TOKEN
+EVERYAPI_TEXT_RUNTIME_URL=$TEXT_RUNTIME_URL
+EVERYAPI_TEXT_RUNTIME_API=$TEXT_RUNTIME_API
+EVERYAPI_TEXT_RUNTIME_CAPABILITIES=$TEXT_RUNTIME_CAPABILITIES
+EVERYAPI_TEXT_RUNTIME_API_KEY=$TEXT_RUNTIME_API_KEY
+EVERYAPI_TEXT_RUNTIME_VRAM_MB=$TEXT_RUNTIME_VRAM_MB
 EOF
 chmod 600 "$TMP_ENV"
 mv "$TMP_ENV" .env

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/everyapi-ai/everyapi-edge/internal/protocol"
 )
 
 func (h *handler) nodeProfile(w http.ResponseWriter) {
@@ -29,6 +31,10 @@ func (h *handler) modelCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	capabilities, err := h.localModelCapabilities(r.Context(), model)
+	if errors.Is(err, errModelNotListed) {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -37,6 +43,19 @@ func (h *handler) modelCapabilities(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) localModelCapabilities(ctx context.Context, model string) (ModelCapabilities, error) {
+	if h.textRuntimeConfig().IsOpenAI() {
+		// The declared capabilities apply to the models the runtime lists, and only to those: Ollama's /api/show likewise fails for a model it does not have.
+		names, err := h.textClient().Models(ctx)
+		if err != nil {
+			return ModelCapabilities{}, err
+		}
+		for _, name := range names {
+			if name == model {
+				return ModelCapabilities{Model: model, Capabilities: declaredOllamaCapabilities(h.cfg.TextRuntimeCapabilities)}, nil
+			}
+		}
+		return ModelCapabilities{}, errModelNotListed
+	}
 	payload, err := json.Marshal(struct {
 		Name string `json:"name"`
 	}{Name: model})
@@ -68,6 +87,31 @@ func (h *handler) localModelCapabilities(ctx context.Context, model string) (Mod
 	return result, nil
 }
 
+// errModelNotListed is returned for a model an OpenAI-compatible runtime does not list.
+var errModelNotListed = errors.New("the text runtime does not list this model")
+
+// declaredOllamaCapabilities translates the capabilities declared for an OpenAI-compatible runtime into the vocabulary Ollama's /api/show uses, which is what the console reads everywhere else.
+func declaredOllamaCapabilities(declared []protocol.CapabilityID) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, id := range declared {
+		var name string
+		switch id {
+		case protocol.CapabilityTextChat, protocol.CapabilityTextCompletion, protocol.CapabilityTextResponses:
+			name = "completion"
+		case protocol.CapabilityTextEmbedding:
+			name = "embedding"
+		case protocol.CapabilityTextVision:
+			name = "vision"
+		}
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func supportsCapability(capabilities ModelCapabilities, wanted string) bool {
 	for _, capability := range capabilities.Capabilities {
 		if capability == wanted {
@@ -89,6 +133,17 @@ func (h *handler) listModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) localModels(ctx context.Context) ([]Model, error) {
+	if h.textRuntimeConfig().IsOpenAI() {
+		names, err := h.textClient().Models(ctx)
+		if err != nil {
+			return nil, err
+		}
+		models := make([]Model, 0, len(names))
+		for _, name := range names {
+			models = append(models, Model{Name: name})
+		}
+		return models, nil
+	}
 	response, err := h.textClient().Do(ctx, http.MethodGet, "/api/tags", nil, nil)
 	if err != nil {
 		return nil, err
@@ -110,6 +165,9 @@ func (h *handler) localModels(ctx context.Context) ([]Model, error) {
 }
 
 func (h *handler) deleteModel(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOllamaOnly(w) {
+		return
+	}
 	name := r.URL.Query().Get("name")
 	if !validModelName.MatchString(name) {
 		writeError(w, http.StatusBadRequest, errors.New("a valid local model name is required"))

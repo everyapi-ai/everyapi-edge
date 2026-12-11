@@ -248,7 +248,12 @@ func TestExistingNodeUpgradeReusesIdentityWithoutRegistrationToken(t *testing.T)
 		"EVERYAPI_NODE_NAME=existing-mac\n" +
 		"EVERYAPI_COUNTRY=jp\n" +
 		"EVERYAPI_WORKLOADS=chat, embedding\n" +
-		"EVERYAPI_CONSOLE_PORT=9842\n"
+		"EVERYAPI_CONSOLE_PORT=9842\n" +
+		"EVERYAPI_TEXT_RUNTIME_URL=http://host.docker.internal:8003\n" +
+		"EVERYAPI_TEXT_RUNTIME_API=openai\n" +
+		"EVERYAPI_TEXT_RUNTIME_CAPABILITIES=chat,responses\n" +
+		"EVERYAPI_TEXT_RUNTIME_API_KEY=s3cret\n" +
+		"EVERYAPI_TEXT_RUNTIME_VRAM_MB=20480\n"
 	if err := os.WriteFile(filepath.Join(installDir, ".env"), []byte(oldEnv), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +322,11 @@ esac
 		"EVERYAPI_COUNTRY=JP",
 		"EVERYAPI_WORKLOADS=chat,embedding",
 		"EVERYAPI_CONSOLE_PORT=9842",
+		"EVERYAPI_TEXT_RUNTIME_URL=http://host.docker.internal:8003",
+		"EVERYAPI_TEXT_RUNTIME_API=openai",
+		"EVERYAPI_TEXT_RUNTIME_CAPABILITIES=chat,responses",
+		"EVERYAPI_TEXT_RUNTIME_API_KEY=s3cret",
+		"EVERYAPI_TEXT_RUNTIME_VRAM_MB=20480",
 	} {
 		if !strings.Contains(contents, required) {
 			t.Errorf("upgraded env is missing %q:\n%s", required, contents)

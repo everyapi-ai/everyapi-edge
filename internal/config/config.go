@@ -7,10 +7,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/everyapi-ai/everyapi-edge/internal/protocol"
+	edgeruntime "github.com/everyapi-ai/everyapi-edge/internal/runtime"
 )
 
 // Config is what main.go assembles before constructing the client.
@@ -25,8 +27,16 @@ type Config struct {
 	RegistrationToken string
 	// IdentityPath — where the Ed25519 keypair is persisted. The docker-compose default mounts $HOST_VOL into the container at this path so the key survives container restarts.
 	IdentityPath string
-	// OllamaURL — where to forward inbound buyer requests.
+	// OllamaURL — where to forward inbound buyer requests: the local text runtime's base URL, without /v1. It names Ollama for history; with TextRuntimeAPI=openai it points at any OpenAI-compatible server. EVERYAPI_TEXT_RUNTIME_URL takes precedence over OLLAMA_URL, because the shipped Compose files set OLLAMA_URL to their bundled Ollama themselves.
 	OllamaURL string
+	// TextRuntimeAPI is the HTTP surface of the text runtime at OllamaURL (EVERYAPI_TEXT_RUNTIME_API): "ollama" (default) or "openai" for a server that only speaks the OpenAI /v1/* routes.
+	TextRuntimeAPI edgeruntime.TextAPI
+	// TextRuntimeAPIKey is sent as a bearer token to an OpenAI-compatible text runtime started with an API key (EVERYAPI_TEXT_RUNTIME_API_KEY). It is never sent to any other runtime.
+	TextRuntimeAPIKey string
+	// TextRuntimeCapabilities is what an OpenAI-compatible text runtime offers for every model it lists (EVERYAPI_TEXT_RUNTIME_CAPABILITIES, comma-separated: chat, completion, responses, embedding, vision; default chat). Such a server cannot report per-model capabilities the way Ollama's /api/show does, so the operator declares them; advertising one the server lacks would route buyers to a failing endpoint.
+	TextRuntimeCapabilities []protocol.CapabilityID
+	// TextRuntimeVRAMMB is the GPU memory an OpenAI-compatible text runtime holds (EVERYAPI_TEXT_RUNTIME_VRAM_MB). Ollama reports this through /api/ps; vLLM, llama.cpp and seppia reserve their memory at startup and report nothing, so without it the node would count that memory as free and admit image or video work that cannot fit.
+	TextRuntimeVRAMMB int
 	// DiffusersURL is an optional local image-generation/editing runtime. It is intentionally separate from Ollama because diffusion pipelines use a different model format and API surface.
 	DiffusersURL string
 	// SpeechURL is an optional local text-to-speech runtime, separate again because Kokoro synthesis returns audio bytes rather than the token stream Ollama produces.
@@ -69,6 +79,31 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.OllamaURL) == "" {
 		return errors.New("OLLAMA_URL is required (e.g. http://ollama:11434)")
+	}
+	switch c.TextRuntimeAPI {
+	case "", edgeruntime.TextAPIOllama, edgeruntime.TextAPIOpenAI:
+	default:
+		return fmt.Errorf("EVERYAPI_TEXT_RUNTIME_API must be %q or %q, got %q", edgeruntime.TextAPIOllama, edgeruntime.TextAPIOpenAI, c.TextRuntimeAPI)
+	}
+	if c.TextRuntimeAPI == edgeruntime.TextAPIOpenAI {
+		if trimmed := strings.TrimRight(strings.TrimSpace(c.OllamaURL), "/"); strings.HasSuffix(trimmed, "/v1") {
+			return fmt.Errorf("the text runtime URL must not end in /v1 (got %q): the agent appends /v1/... itself, so use %q", c.OllamaURL, strings.TrimSuffix(trimmed, "/v1"))
+		}
+		if c.TextRuntimeVRAMMB < 0 {
+			return errors.New("EVERYAPI_TEXT_RUNTIME_VRAM_MB must not be negative")
+		}
+		if len(c.TextRuntimeCapabilities) == 0 {
+			return errors.New("EVERYAPI_TEXT_RUNTIME_CAPABILITIES must name at least one of " + strings.Join(textRuntimeCapabilityNames(), ", "))
+		}
+		for _, id := range c.TextRuntimeCapabilities {
+			if _, ok := textRuntimeCapabilityPaths[id]; !ok {
+				return fmt.Errorf("EVERYAPI_TEXT_RUNTIME_CAPABILITIES: unknown capability %q (known: %s)", strings.TrimPrefix(string(id), "text."), strings.Join(textRuntimeCapabilityNames(), ", "))
+			}
+		}
+	} else if strings.TrimSpace(c.TextRuntimeAPIKey) != "" {
+		return errors.New("EVERYAPI_TEXT_RUNTIME_API_KEY applies only to EVERYAPI_TEXT_RUNTIME_API=openai")
+	} else if c.TextRuntimeVRAMMB != 0 {
+		return errors.New("EVERYAPI_TEXT_RUNTIME_VRAM_MB applies only to EVERYAPI_TEXT_RUNTIME_API=openai; Ollama reports its own memory")
 	}
 	if c.IdentityPath == "" {
 		return errors.New("EVERYAPI_IDENTITY_PATH must be set or the agent will not persist its keypair")
@@ -180,30 +215,113 @@ func knownWorkload(w string) bool {
 // FromEnv reads every recognised variable. Missing optional fields stay zero-valued; required-field defects surface from Validate().
 func FromEnv() Config {
 	return Config{
-		LocalPreview:          parseBool(os.Getenv("EVERYAPI_LOCAL_PREVIEW")),
-		GatewayURL:            os.Getenv("EVERYAPI_GATEWAY"),
-		NodeID:                parseInt64(os.Getenv("EVERYAPI_NODE_ID")),
-		RegistrationToken:     strings.TrimSpace(os.Getenv("EVERYAPI_REGISTRATION_TOKEN")),
-		IdentityPath:          defaultStr(os.Getenv("EVERYAPI_IDENTITY_PATH"), "/var/lib/everyapi-edge/identity.json"),
-		OllamaURL:             defaultStr(os.Getenv("OLLAMA_URL"), "http://ollama:11434"),
-		DiffusersURL:          strings.TrimSpace(os.Getenv("EVERYAPI_DIFFUSERS_URL")),
-		SpeechURL:             strings.TrimSpace(os.Getenv("EVERYAPI_SPEECH_URL")),
-		TranscriptionURL:      strings.TrimSpace(os.Getenv("EVERYAPI_TRANSCRIPTION_URL")),
-		VideoURL:              strings.TrimSpace(os.Getenv("EVERYAPI_VIDEO_URL")),
-		RenderURL:             strings.TrimSpace(os.Getenv("EVERYAPI_RENDER_URL")),
-		RerankURL:             strings.TrimSpace(os.Getenv("EVERYAPI_RERANK_URL")),
-		NodeName:              os.Getenv("EVERYAPI_NODE_NAME"),
-		GPUModel:              os.Getenv("EVERYAPI_GPU_MODEL"),
-		VRAMTotalGB:           int(parseInt64(os.Getenv("EVERYAPI_VRAM_GB"))),
-		CountryISO2:           strings.ToUpper(os.Getenv("EVERYAPI_COUNTRY")),
-		ResourcePolicy:        resourcePolicyFromEnv(),
-		Workloads:             parseWorkloads(os.Getenv("EVERYAPI_WORKLOADS")),
-		ConsoleAddr:           defaultStr(os.Getenv("EVERYAPI_CONSOLE_ADDR"), "127.0.0.1:8421"),
-		ConsoleToken:          strings.TrimSpace(os.Getenv("EVERYAPI_CONSOLE_TOKEN")),
-		ConsoleAllowedHosts:   parseHostList(os.Getenv("EVERYAPI_CONSOLE_ALLOWED_HOSTS")),
-		OllamaStoragePath:     defaultOllamaStoragePath(),
-		MaxConcurrentRequests: parseConcurrentRequests(os.Getenv("EVERYAPI_MAX_CONCURRENT_REQUESTS")),
+		LocalPreview:            parseBool(os.Getenv("EVERYAPI_LOCAL_PREVIEW")),
+		GatewayURL:              os.Getenv("EVERYAPI_GATEWAY"),
+		NodeID:                  parseInt64(os.Getenv("EVERYAPI_NODE_ID")),
+		RegistrationToken:       strings.TrimSpace(os.Getenv("EVERYAPI_REGISTRATION_TOKEN")),
+		IdentityPath:            defaultStr(os.Getenv("EVERYAPI_IDENTITY_PATH"), "/var/lib/everyapi-edge/identity.json"),
+		OllamaURL:               defaultStr(strings.TrimSpace(os.Getenv("EVERYAPI_TEXT_RUNTIME_URL")), defaultStr(os.Getenv("OLLAMA_URL"), "http://ollama:11434")),
+		TextRuntimeAPI:          edgeruntime.TextAPI(strings.ToLower(defaultStr(strings.TrimSpace(os.Getenv("EVERYAPI_TEXT_RUNTIME_API")), string(edgeruntime.TextAPIOllama)))),
+		TextRuntimeAPIKey:       strings.TrimSpace(os.Getenv("EVERYAPI_TEXT_RUNTIME_API_KEY")),
+		TextRuntimeVRAMMB:       int(parseInt64(os.Getenv("EVERYAPI_TEXT_RUNTIME_VRAM_MB"))),
+		TextRuntimeCapabilities: parseTextRuntimeCapabilities(defaultStr(strings.TrimSpace(os.Getenv("EVERYAPI_TEXT_RUNTIME_CAPABILITIES")), "chat")),
+		DiffusersURL:            strings.TrimSpace(os.Getenv("EVERYAPI_DIFFUSERS_URL")),
+		SpeechURL:               strings.TrimSpace(os.Getenv("EVERYAPI_SPEECH_URL")),
+		TranscriptionURL:        strings.TrimSpace(os.Getenv("EVERYAPI_TRANSCRIPTION_URL")),
+		VideoURL:                strings.TrimSpace(os.Getenv("EVERYAPI_VIDEO_URL")),
+		RenderURL:               strings.TrimSpace(os.Getenv("EVERYAPI_RENDER_URL")),
+		RerankURL:               strings.TrimSpace(os.Getenv("EVERYAPI_RERANK_URL")),
+		NodeName:                os.Getenv("EVERYAPI_NODE_NAME"),
+		GPUModel:                os.Getenv("EVERYAPI_GPU_MODEL"),
+		VRAMTotalGB:             int(parseInt64(os.Getenv("EVERYAPI_VRAM_GB"))),
+		CountryISO2:             strings.ToUpper(os.Getenv("EVERYAPI_COUNTRY")),
+		ResourcePolicy:          resourcePolicyFromEnv(),
+		Workloads:               parseWorkloads(os.Getenv("EVERYAPI_WORKLOADS")),
+		ConsoleAddr:             defaultStr(os.Getenv("EVERYAPI_CONSOLE_ADDR"), "127.0.0.1:8421"),
+		ConsoleToken:            strings.TrimSpace(os.Getenv("EVERYAPI_CONSOLE_TOKEN")),
+		ConsoleAllowedHosts:     parseHostList(os.Getenv("EVERYAPI_CONSOLE_ALLOWED_HOSTS")),
+		OllamaStoragePath:       defaultOllamaStoragePath(),
+		MaxConcurrentRequests:   parseConcurrentRequests(os.Getenv("EVERYAPI_MAX_CONCURRENT_REQUESTS")),
 	}
+}
+
+// TextRuntime is how the rest of the agent reaches the text runtime.
+func (c Config) TextRuntime() edgeruntime.TextRuntime {
+	return edgeruntime.TextRuntime{URL: c.OllamaURL, API: c.TextRuntimeAPI, APIKey: c.TextRuntimeAPIKey}
+}
+
+// textRuntimeCapabilityPaths is what an OpenAI-compatible text runtime may declare, with the route each one is served on.
+var textRuntimeCapabilityPaths = map[protocol.CapabilityID]string{
+	protocol.CapabilityTextChat:       "/v1/chat/completions",
+	protocol.CapabilityTextCompletion: "/v1/completions",
+	protocol.CapabilityTextResponses:  "/v1/responses",
+	protocol.CapabilityTextEmbedding:  "/v1/embeddings",
+	protocol.CapabilityTextVision:     "/v1/chat/completions",
+}
+
+// textCapabilityOrder is the order text capabilities are reported in, whichever runtime they come from.
+var textCapabilityOrder = []protocol.CapabilityID{
+	protocol.CapabilityTextChat,
+	protocol.CapabilityTextCompletion,
+	protocol.CapabilityTextResponses,
+	protocol.CapabilityTextEmbedding,
+	protocol.CapabilityTextVision,
+}
+
+// DeclaredTextCapabilities reports an OpenAI-compatible runtime's capabilities as the operator declared them, for every model it lists: such a server cannot be asked what each model supports. The bool says whether /v1/responses is among them.
+func DeclaredTextCapabilities(declared []protocol.CapabilityID, models []string) ([]protocol.Capability, bool) {
+	unique := map[string]bool{}
+	var names []string
+	for _, model := range models {
+		name := strings.TrimSpace(model)
+		if name != "" && !unique[name] {
+			unique[name] = true
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	wanted := make(map[protocol.CapabilityID]bool, len(declared))
+	for _, id := range declared {
+		wanted[id] = true
+	}
+	if len(names) == 0 {
+		return nil, wanted[protocol.CapabilityTextResponses]
+	}
+	var result []protocol.Capability
+	for _, id := range textCapabilityOrder {
+		if wanted[id] {
+			result = append(result, protocol.Capability{ID: id, Runtime: protocol.RuntimeText, Status: protocol.CapabilityReady, Models: names, Paths: []string{textRuntimeCapabilityPaths[id]}})
+		}
+	}
+	return result, wanted[protocol.CapabilityTextResponses]
+}
+
+func textRuntimeCapabilityNames() []string {
+	names := make([]string, 0, len(textRuntimeCapabilityPaths))
+	for id := range textRuntimeCapabilityPaths {
+		names = append(names, strings.TrimPrefix(string(id), "text."))
+	}
+	sort.Strings(names)
+	return names
+}
+
+// parseTextRuntimeCapabilities reads "chat, responses" into text capability ids. Unknown names are kept so Validate can name the typo.
+func parseTextRuntimeCapabilities(raw string) []protocol.CapabilityID {
+	var ids []protocol.CapabilityID
+	seen := map[protocol.CapabilityID]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" {
+			continue
+		}
+		id := protocol.CapabilityID("text." + name)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func isLoopbackConsoleHost(host string) bool {

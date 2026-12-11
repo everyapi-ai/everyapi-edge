@@ -107,6 +107,11 @@ func NewWithRerank(ollamaURL, diffusersURL, speechURL, transcriptionURL, videoUR
 	}
 }
 
+// SetTextAPIKey authenticates every request to the text runtime with key, for an OpenAI-compatible server started with an API key. Other runtimes never see it.
+func (f *Forwarder) SetTextAPIKey(key string) {
+	f.runtimes.SetTextAPIKey(key)
+}
+
 func gpuBackedPath(path string) bool {
 	return path != "/v1/audio/speech"
 }

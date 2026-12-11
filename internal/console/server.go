@@ -19,15 +19,21 @@ var webAssets embed.FS
 
 // Config is local-only console configuration.
 type Config struct {
-	OllamaURL          string
-	DiffusersURL       string
-	SpeechURL          string
-	TranscriptionURL   string
-	VideoURL           string
-	RenderURL          string
-	RerankURL          string
-	ConsoleToken       string
-	RotateConsoleToken func() (string, error)
+	OllamaURL string
+	// TextRuntime is the text runtime's dialect and credentials; its URL falls back to OllamaURL. With an OpenAI-compatible runtime the console lists its models and refuses the Ollama-only management actions.
+	TextRuntime edgeruntime.TextRuntime
+	// TextRuntimeCapabilities is what an OpenAI-compatible runtime was declared to offer, reported as every model's capabilities.
+	TextRuntimeCapabilities []protocol.CapabilityID
+	// TextRuntimeVRAMBytes is the memory an OpenAI-compatible runtime was declared to hold, counted as loaded in the overview.
+	TextRuntimeVRAMBytes int64
+	DiffusersURL         string
+	SpeechURL            string
+	TranscriptionURL     string
+	VideoURL             string
+	RenderURL            string
+	RerankURL            string
+	ConsoleToken         string
+	RotateConsoleToken   func() (string, error)
 	// ConsoleAddr is the address the console listens on, and AllowedHosts the extra names it answers to. Together
 	// they form the Host allowlist that keeps DNS rebinding out; see guardHostHeader.
 	ConsoleAddr          string
@@ -254,14 +260,34 @@ func (h *handler) textClient() *edgeruntime.TextClient {
 	if h.textRuntime != nil {
 		return h.textRuntime
 	}
-	return edgeruntime.NewTextClient(h.cfg.OllamaURL, h.httpClient)
+	return edgeruntime.NewTextClientForRuntime(h.textRuntimeConfig(), h.httpClient)
 }
 
 func (h *handler) longTextClient() *edgeruntime.TextClient {
 	if h.textStreamingRuntime != nil {
 		return h.textStreamingRuntime
 	}
-	return edgeruntime.NewTextClient(h.cfg.OllamaURL, &http.Client{})
+	return edgeruntime.NewTextClientForRuntime(h.textRuntimeConfig(), &http.Client{})
+}
+
+func (h *handler) textRuntimeConfig() edgeruntime.TextRuntime {
+	rt := h.cfg.TextRuntime
+	if rt.URL == "" {
+		rt.URL = h.cfg.OllamaURL
+	}
+	return rt
+}
+
+// errOllamaOnly answers the model-management actions an OpenAI-compatible text runtime has no route for.
+var errOllamaOnly = errors.New("the text runtime is an OpenAI-compatible server, which serves the models it was started with: pulling, deleting, unloading, benchmarking and the playground need Ollama")
+
+// refuseOllamaOnly writes errOllamaOnly and returns true when the text runtime is not Ollama.
+func (h *handler) refuseOllamaOnly(w http.ResponseWriter) bool {
+	if !h.textRuntimeConfig().IsOpenAI() {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, errOllamaOnly)
+	return true
 }
 
 func (h *handler) imageClient() *edgeruntime.ImageClient {
@@ -317,6 +343,10 @@ func NewHandlers(cfg Config, store *Store) Handlers {
 
 func newHandlers(cfg Config, store *Store, picker func() (string, error)) Handlers {
 	cfg.OllamaURL = strings.TrimRight(strings.TrimSpace(cfg.OllamaURL), "/")
+	if cfg.TextRuntime.URL == "" {
+		cfg.TextRuntime.URL = cfg.OllamaURL
+	}
+	cfg.TextRuntime.URL = strings.TrimRight(strings.TrimSpace(cfg.TextRuntime.URL), "/")
 	cfg.DiffusersURL = strings.TrimRight(strings.TrimSpace(cfg.DiffusersURL), "/")
 	cfg.SpeechURL = strings.TrimRight(strings.TrimSpace(cfg.SpeechURL), "/")
 	cfg.TranscriptionURL = strings.TrimRight(strings.TrimSpace(cfg.TranscriptionURL), "/")
@@ -331,8 +361,8 @@ func newHandlers(cfg Config, store *Store, picker func() (string, error)) Handle
 		cfg:                  cfg,
 		store:                store,
 		httpClient:           httpClient,
-		textRuntime:          edgeruntime.NewTextClient(cfg.OllamaURL, httpClient),
-		textStreamingRuntime: edgeruntime.NewTextClient(cfg.OllamaURL, &http.Client{}),
+		textRuntime:          edgeruntime.NewTextClientForRuntime(cfg.TextRuntime, httpClient),
+		textStreamingRuntime: edgeruntime.NewTextClientForRuntime(cfg.TextRuntime, &http.Client{}),
 		imageRuntimeClient:   edgeruntime.NewImageClient(cfg.DiffusersURL, httpClient),
 		speechRuntimeClient:  edgeruntime.NewSpeechClient(cfg.SpeechURL, httpClient),
 		pickStorage:          picker,
